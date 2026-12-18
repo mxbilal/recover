@@ -150,6 +150,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "ctrlc"
 version = "3.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -340,6 +349,7 @@ name = "recover-core"
 version = "0.1.0"
 dependencies = [
  "recover-device",
+ "recover-fs",
 ]
 
 [[package]]
@@ -353,6 +363,11 @@ dependencies = [
 [[package]]
 name = "recover-fs"
 version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "recover-device",
+ "serde",
+]
 
 [[package]]
 name = "rustversion"

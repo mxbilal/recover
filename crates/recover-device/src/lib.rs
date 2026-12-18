@@ -10,6 +10,7 @@
 //! - [`device`] — `ReadOnlyDevice` handle + IOCTL calls (Windows only)
 //! - [`enumerate`] — `\\.\PhysicalDriveN` probing and volume mapping
 
+pub mod filesource;
 pub mod imaging;
 pub mod mapfile;
 pub mod parse;
@@ -23,6 +24,7 @@ pub mod output;
 #[cfg(windows)]
 pub mod read;
 
+pub use filesource::ImageFileSource;
 pub use imaging::{image_to_file, BlockSource, ImageOptions, ImageSummary, Phase, Progress};
 pub use mapfile::{RescueMap, Status};
 pub use parse::{BusType, DeviceDescriptor, DiskExtent};

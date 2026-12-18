@@ -7,3 +7,6 @@ repository.workspace = true
 description = "Forensic read-only parsers for NTFS, FAT32 and exFAT, deleted-entry aware (Phase 1)"
 
 [dependencies]
+recover-device = { path = "../recover-device" }
+crc32fast = "1"
+serde.workspace = true

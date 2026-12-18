@@ -5,6 +5,7 @@
 
 #[cfg(windows)]
 mod image;
+mod scan_cmd;
 
 use std::path::PathBuf;
 
@@ -49,6 +50,20 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Identify the partition layout and filesystem(s) of an image or device
+    Scan {
+        /// Disk image file to scan (preferred)
+        target: Option<PathBuf>,
+        /// Scan a live drive instead (number from `recover list`)
+        #[arg(long, conflicts_with = "target")]
+        device: Option<u32>,
+        /// Sector size the image was taken with
+        #[arg(long, default_value_t = 512)]
+        sector: u32,
+        /// Emit machine-readable JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -70,6 +85,17 @@ fn main() -> Result<()> {
             chunk_mib,
             retries,
             force,
+        })?,
+        Command::Scan {
+            target,
+            device,
+            sector,
+            json,
+        } => scan_cmd::cmd_scan(scan_cmd::ScanArgs {
+            target,
+            device,
+            json,
+            sector,
         })?,
     };
     std::process::exit(code)

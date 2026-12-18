@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Signature-based file carving for formatted or unrecognised volumes (Phase 1)"
+description = "Signature-based file carving for formatted or unrecognised volumes"
 
 [dependencies]
+recover-device = { path = "../recover-device" }
+# MIT OR Unlicense — multi-pattern search for the signature scan.
+aho-corasick = "1"
+serde = { workspace = true }

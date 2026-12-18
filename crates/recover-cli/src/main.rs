@@ -3,6 +3,7 @@
 //! Milestone 1: `recover list`. Human table by default; `--json` emits one
 //! JSON object (the future GUI talks to this binary over that output).
 
+mod carve_cmd;
 mod files_cmd;
 #[cfg(windows)]
 mod image;
@@ -108,6 +109,23 @@ enum Command {
         #[arg(long)]
         all_deleted: bool,
     },
+    /// Carve files by signature from raw bytes (formatted or damaged media)
+    Carve {
+        /// Disk image file (preferred)
+        target: Option<PathBuf>,
+        /// Read a live drive instead (number from `recover list`)
+        #[arg(long, conflicts_with = "target")]
+        device: Option<u32>,
+        /// Sector size the image was taken with
+        #[arg(long, default_value_t = 512)]
+        sector: u32,
+        /// Destination directory for carved files (never the source drive)
+        #[arg(long)]
+        out: PathBuf,
+        /// Comma-separated formats, e.g. jpg,png,pdf (default: all)
+        #[arg(long)]
+        formats: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -172,6 +190,19 @@ fn main() -> Result<()> {
             to,
             ids,
             all_deleted,
+        })?,
+        Command::Carve {
+            target,
+            device,
+            sector,
+            out,
+            formats,
+        } => carve_cmd::cmd_carve(carve_cmd::CarveArgs {
+            target,
+            device,
+            sector,
+            out,
+            formats,
         })?,
     };
     std::process::exit(code)

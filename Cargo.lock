@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "aho-corasick"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -331,6 +340,11 @@ dependencies = [
 [[package]]
 name = "recover-carve"
 version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "recover-device",
+ "serde",
+]
 
 [[package]]
 name = "recover-cli"
@@ -341,6 +355,7 @@ dependencies = [
  "ctrlc",
  "indicatif",
  "recover-core",
+ "serde",
  "serde_json",
 ]
 
@@ -348,6 +363,7 @@ dependencies = [
 name = "recover-core"
 version = "0.1.0"
 dependencies = [
+ "recover-carve",
  "recover-device",
  "recover-fs",
 ]

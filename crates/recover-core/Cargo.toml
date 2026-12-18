@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Recovery orchestration: scanning, restoring, verification, progress, cancellation. No UI dependency."
 
 [dependencies]
-# recover-carve joins here at milestone 6.
+recover-carve = { path = "../recover-carve" }
 recover-device = { path = "../recover-device" }
 recover-fs = { path = "../recover-fs" }
+

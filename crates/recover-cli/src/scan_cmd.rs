@@ -13,16 +13,26 @@ pub struct ScanArgs {
     pub sector: u32,
 }
 
-pub fn cmd_scan(args: ScanArgs) -> Result<i32> {
-    let mut source: Box<dyn BlockSource> = match (&args.target, args.device) {
-        (Some(path), None) => Box::new(
-            ImageFileSource::open(path, args.sector)
+/// Open an image file or a live device as a scan source (shared by scan,
+/// files, restore).
+pub fn open_source(
+    target: &Option<PathBuf>,
+    device: Option<u32>,
+    sector: u32,
+) -> Result<Box<dyn BlockSource>> {
+    match (target, device) {
+        (Some(path), None) => Ok(Box::new(
+            ImageFileSource::open(path, sector)
                 .with_context(|| format!("opening image {}", path.display()))?,
-        ),
-        (None, Some(n)) => open_device(n)?,
+        )),
+        (None, Some(n)) => open_device(n),
         (Some(_), Some(_)) => bail!("give either an image path or --device, not both"),
-        (None, None) => bail!("give an image path to scan, or --device N for a live drive"),
-    };
+        (None, None) => bail!("give an image path, or --device N for a live drive"),
+    }
+}
+
+pub fn cmd_scan(args: ScanArgs) -> Result<i32> {
+    let mut source = open_source(&args.target, args.device, args.sector)?;
 
     let report = scan(source.as_mut()).context("scanning")?;
 

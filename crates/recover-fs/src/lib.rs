@@ -9,6 +9,7 @@
 //! Milestones 4-5 add the NTFS / FAT32 / exFAT deleted-entry parsers.
 
 pub mod detect;
+pub mod ntfs;
 pub mod part;
 pub mod scan;
 

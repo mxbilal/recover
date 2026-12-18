@@ -3,6 +3,7 @@
 //! Milestone 1: `recover list`. Human table by default; `--json` emits one
 //! JSON object (the future GUI talks to this binary over that output).
 
+mod files_cmd;
 #[cfg(windows)]
 mod image;
 mod scan_cmd;
@@ -64,6 +65,49 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List recoverable (deleted) files on an NTFS volume
+    Files {
+        /// Disk image file (preferred)
+        target: Option<PathBuf>,
+        /// Read a live drive instead (number from `recover list`)
+        #[arg(long, conflicts_with = "target")]
+        device: Option<u32>,
+        /// Sector size the image was taken with
+        #[arg(long, default_value_t = 512)]
+        sector: u32,
+        /// Volume number from `recover scan` (default: the NTFS volume)
+        #[arg(long)]
+        volume: Option<u32>,
+        /// Also list active (not deleted) files
+        #[arg(long)]
+        all: bool,
+        /// Emit machine-readable JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore files found by `recover files` to a destination directory
+    Restore {
+        /// Disk image file (preferred)
+        target: Option<PathBuf>,
+        /// Read a live drive instead (number from `recover list`)
+        #[arg(long, conflicts_with = "target")]
+        device: Option<u32>,
+        /// Sector size the image was taken with
+        #[arg(long, default_value_t = 512)]
+        sector: u32,
+        /// Volume number from `recover scan` (default: the NTFS volume)
+        #[arg(long)]
+        volume: Option<u32>,
+        /// Destination directory (never the drive being recovered from)
+        #[arg(long)]
+        to: PathBuf,
+        /// Record number(s) from `recover files` (repeatable)
+        #[arg(long = "id")]
+        ids: Vec<u64>,
+        /// Restore every deleted file
+        #[arg(long)]
+        all_deleted: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -96,6 +140,38 @@ fn main() -> Result<()> {
             device,
             json,
             sector,
+        })?,
+        Command::Files {
+            target,
+            device,
+            sector,
+            volume,
+            all,
+            json,
+        } => files_cmd::cmd_files(files_cmd::FilesArgs {
+            target,
+            device,
+            sector,
+            volume,
+            all,
+            json,
+        })?,
+        Command::Restore {
+            target,
+            device,
+            sector,
+            volume,
+            to,
+            ids,
+            all_deleted,
+        } => files_cmd::cmd_restore(files_cmd::RestoreArgs {
+            target,
+            device,
+            sector,
+            volume,
+            to,
+            ids,
+            all_deleted,
         })?,
     };
     std::process::exit(code)

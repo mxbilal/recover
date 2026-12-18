@@ -12,6 +12,7 @@ use indicatif::{ProgressBar, ProgressStyle};
 use recover_core::carve::{carve, CarveOptions, CarvedFile};
 use recover_core::device::parse::format_size;
 use recover_core::device::BlockSource;
+use recover_core::verify::{verify_file, Verdict, Verification};
 use serde::Serialize;
 
 use crate::scan_cmd::open_source;
@@ -22,6 +23,7 @@ pub struct CarveArgs {
     pub sector: u32,
     pub out: PathBuf,
     pub formats: Option<String>,
+    pub no_verify: bool,
 }
 
 #[derive(Serialize)]
@@ -32,6 +34,8 @@ struct ManifestEntry {
     format: &'static str,
     /// Length derived from file structure (true) or capped guess (false).
     exact_length: bool,
+    #[serde(skip_serializing_if = "Option::is_none", flatten)]
+    verification: Option<Verification>,
 }
 
 pub fn cmd_carve(args: CarveArgs) -> Result<i32> {
@@ -99,12 +103,15 @@ pub fn cmd_carve(args: CarveArgs) -> Result<i32> {
             let mut out = File::create(&dest)?;
             copy_range(src, f.offset, f.len, &mut out)?;
             out.flush()?;
+            drop(out);
+            let verification = if args.no_verify { None } else { verify_file(&dest).ok() };
             manifest.push(ManifestEntry {
                 file: name.clone(),
                 offset: f.offset,
                 len: f.len,
                 format: f.format,
                 exact_length: f.exact,
+                verification,
             });
             bar.set_message(format!("{} files, last: {name}", manifest.len()));
             Ok(())
@@ -131,6 +138,17 @@ pub fn cmd_carve(args: CarveArgs) -> Result<i32> {
     println!("\ncarved {n} file(s) into {}:", args.out.display());
     for (f, c, b) in &counts {
         println!("  {f:<8} {c:>6}  {}", format_size(*b));
+    }
+    if !args.no_verify {
+        let (mut valid, mut suspect, mut corrupt) = (0u64, 0u64, 0u64);
+        for e in &manifest {
+            match e.verification.as_ref().map(|v| v.verdict) {
+                Some(Verdict::Valid) => valid += 1,
+                Some(Verdict::Suspect) | None => suspect += 1,
+                Some(Verdict::Corrupt) => corrupt += 1,
+            }
+        }
+        println!("verified: {valid} valid, {suspect} suspect, {corrupt} corrupt");
     }
     println!("manifest: {}", manifest_path.display());
     println!(

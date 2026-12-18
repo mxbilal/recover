@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use recover_core::device::parse::format_size;
 use recover_core::fs::entry::{Confidence, FileEntry, Volume};
+use recover_core::verify::{verify_file, Verdict, Verification};
+use serde::Serialize;
 use recover_core::fs::exfat::ExfatVolume;
 use recover_core::fs::fat::FatVolume;
 use recover_core::fs::ntfs::NtfsVolume;
@@ -215,6 +217,18 @@ pub fn cmd_restore(args: RestoreArgs) -> Result<i32> {
     std::fs::create_dir_all(&args.to)
         .with_context(|| format!("creating {}", args.to.display()))?;
 
+    #[derive(Serialize)]
+    struct ReportEntry {
+        file: String,
+        original_path: String,
+        id: u64,
+        confidence: Confidence,
+        overwritten_pct: u8,
+        #[serde(flatten)]
+        verification: Verification,
+    }
+
+    let mut report: Vec<ReportEntry> = Vec::new();
     let mut ok = 0u64;
     let mut warned = 0u64;
     let mut failed = 0u64;
@@ -234,21 +248,52 @@ pub fn cmd_restore(args: RestoreArgs) -> Result<i32> {
         match vol.extract_to(f.id, &mut out) {
             Ok(n) => {
                 out.flush().ok();
-                let note = match f.confidence {
-                    Confidence::Resident | Confidence::Good => {
-                        ok += 1;
-                        "ok".to_string()
-                    }
+                drop(out);
+                // Milestone 7: never pretend it worked — hash + validate.
+                let ver = verify_file(&dest).unwrap_or(Verification {
+                    len: n,
+                    blake3: String::new(),
+                    verdict: Verdict::Suspect,
+                    reasons: vec!["verification itself failed".into()],
+                });
+                let mut note = match f.confidence {
+                    Confidence::Resident | Confidence::Good => "ok".to_string(),
                     Confidence::PartlyOverwritten => {
-                        warned += 1;
                         format!("WARNING ~{}% overwritten", f.overwritten_pct)
                     }
-                    Confidence::Unknown => {
-                        warned += 1;
-                        "WARNING integrity unknown".to_string()
-                    }
+                    Confidence::Unknown => "WARNING integrity unknown".to_string(),
                 };
-                println!("{note:<28} {} ({}) -> {}", f.path, format_size(n), dest.display());
+                match ver.verdict {
+                    Verdict::Valid => {
+                        if note == "ok" {
+                            ok += 1;
+                            note = "ok (verified)".to_string();
+                        } else {
+                            warned += 1;
+                        }
+                    }
+                    Verdict::Suspect | Verdict::Corrupt => {
+                        warned += 1;
+                        let what = ver.reasons.first().cloned().unwrap_or_default();
+                        note = format!(
+                            "{} {what}",
+                            if ver.verdict == Verdict::Corrupt { "DAMAGED" } else { "WARNING" }
+                        );
+                    }
+                }
+                println!("{note:<40} {} ({}) -> {}", f.path, format_size(n), dest.display());
+                report.push(ReportEntry {
+                    file: dest
+                        .strip_prefix(&args.to)
+                        .unwrap_or(&dest)
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    original_path: f.path.clone(),
+                    id: f.id,
+                    confidence: f.confidence,
+                    overwritten_pct: f.overwritten_pct,
+                    verification: ver,
+                });
             }
             Err(e) => {
                 eprintln!("FAIL  {} -> {e}", f.path);
@@ -257,9 +302,13 @@ pub fn cmd_restore(args: RestoreArgs) -> Result<i32> {
             }
         }
     }
+    let report_path = args.to.join("restore-report.json");
+    std::fs::write(&report_path, serde_json::to_string_pretty(&report)?)
+        .with_context(|| format!("writing {}", report_path.display()))?;
     println!(
-        "\nrestored {ok} clean, {warned} with warnings, {failed} failed, into {}",
-        args.to.display()
+        "\nrestored {ok} verified-clean, {warned} with warnings, {failed} failed, into {}\nreport: {}",
+        args.to.display(),
+        report_path.display()
     );
     Ok(if failed > 0 { 3 } else { 0 })
 }

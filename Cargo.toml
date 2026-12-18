@@ -16,6 +16,10 @@ repository = "https://github.com/mxbilal/recover"
 
 [workspace.dependencies]
 anyhow = "1"
+# CC0-1.0 OR Apache-2.0 — hashing of recovered files.
+blake3 = "1"
+# MIT OR Apache-2.0 — PNG chunk CRC verification.
+crc32fast = "1"
 ctrlc = "3"
 indicatif = "0.18"
 clap = { version = "4.6", features = ["derive"] }

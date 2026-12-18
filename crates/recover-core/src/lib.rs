@@ -3,3 +3,5 @@
 pub use recover_carve as carve;
 pub use recover_device as device;
 pub use recover_fs as fs;
+
+pub mod verify;

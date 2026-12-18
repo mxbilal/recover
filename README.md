@@ -3,8 +3,33 @@
 A free, open-source data recovery tool for Windows. Recovers deleted files from
 USB flash drives, SD cards, and hard drives (internal and external).
 
-**Status: Phase 0 — research. No application code yet.** See
+**Status: Phase 1 complete — full CLI.** All seven milestones are implemented
+and tested; a Tauri + React GUI is the next phase. Research notes live in
 [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Usage
+
+Run from an **administrator** PowerShell for raw device access (`list` works
+without elevation):
+
+```powershell
+recover list                                   # attached drives: model, size, bus, removable
+recover image --device 2 --out F:\usb.img      # ddrescue-style imaging: multi-pass,
+                                               #   bad-sector skip, resumable (.map sidecar)
+recover scan  F:\usb.img                       # partition table + filesystem detection
+recover files F:\usb.img                       # deleted files: names, paths, timestamps,
+                                               #   per-file overwrite confidence (--all, --json)
+recover restore F:\usb.img --to D:\rescued --id 1207   # or --all-deleted
+recover carve F:\usb.img --out D:\carved       # signature carving, 27 formats,
+                                               #   structure-aware lengths, manifest
+recover verify D:\rescued                      # BLAKE3 + structural validation report
+```
+
+Every command takes `--json` where output exists, and works on image files
+(preferred) or live devices (`--device N`, with a warning). NTFS, FAT32 and
+exFAT are supported for metadata recovery; carving covers formatted or
+destroyed filesystems. Every recovered file gets an honest verdict
+(valid / suspect / corrupt) instead of a pretended success.
 
 ## Safety principles (non-negotiable)
 

@@ -8,6 +8,7 @@ mod files_cmd;
 #[cfg(windows)]
 mod image;
 mod scan_cmd;
+mod verify_cmd;
 
 use std::path::PathBuf;
 
@@ -125,6 +126,17 @@ enum Command {
         /// Comma-separated formats, e.g. jpg,png,pdf (default: all)
         #[arg(long)]
         formats: Option<String>,
+        /// Skip hashing/validation of carved files (faster)
+        #[arg(long)]
+        no_verify: bool,
+    },
+    /// Hash and structurally validate recovered files (never pretend it worked)
+    Verify {
+        /// Directory of recovered files (or a single file)
+        target: PathBuf,
+        /// Emit machine-readable JSON instead of a table
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -197,13 +209,18 @@ fn main() -> Result<()> {
             sector,
             out,
             formats,
+            no_verify,
         } => carve_cmd::cmd_carve(carve_cmd::CarveArgs {
             target,
             device,
             sector,
             out,
             formats,
+            no_verify,
         })?,
+        Command::Verify { target, json } => {
+            verify_cmd::cmd_verify(verify_cmd::VerifyArgs { target, json })?
+        }
     };
     std::process::exit(code)
 }

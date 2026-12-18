@@ -8,7 +8,8 @@ use recover_device::BlockSource;
 
 use super::boot::testutil::boot;
 use super::record::apply_fixups;
-use super::volume::{Confidence, NtfsVolume};
+use super::volume::NtfsVolume;
+use crate::entry::Confidence;
 
 // Volume geometry: 512 B sectors, 1 sector/cluster, 1024 B records.
 const SECTORS: u64 = 4096;
@@ -302,11 +303,11 @@ fn extracts_resident_and_nonresident_data_exactly() {
     let mut vol = NtfsVolume::open(&mut mem, 0).expect("volume opens");
 
     let mut out = Vec::new();
-    vol.extract_to(26, &mut out).expect("resident extract");
+    vol.extract_record(26, &mut out).expect("resident extract");
     assert_eq!(out, b"top secret data");
 
     let mut big = Vec::new();
-    let n = vol.extract_to(27, &mut big).expect("non-resident extract");
+    let n = vol.extract_record(27, &mut big).expect("non-resident extract");
     assert_eq!(n, 3900);
     assert_eq!(big.len(), 3900);
     // Clusters: A,B,C,D then 1024 zeros (sparse), then X, then 316 bytes of Y.

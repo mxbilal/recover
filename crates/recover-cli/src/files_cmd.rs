@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use recover_core::device::parse::format_size;
-use recover_core::fs::ntfs::{Confidence, NtfsFile, NtfsVolume};
+use recover_core::fs::entry::{Confidence, FileEntry, Volume};
+use recover_core::fs::exfat::ExfatVolume;
+use recover_core::fs::fat::FatVolume;
+use recover_core::fs::ntfs::NtfsVolume;
 use recover_core::fs::{scan, FsType};
 
 use crate::scan_cmd::open_source;
@@ -31,22 +34,27 @@ pub struct RestoreArgs {
     pub all_deleted: bool,
 }
 
-/// Open the requested (or the only/first) NTFS volume on the source.
-fn open_ntfs_volume<'a>(
+fn supported(fs: FsType) -> bool {
+    matches!(fs, FsType::Ntfs | FsType::Fat32 | FsType::ExFat)
+}
+
+/// Open the requested (or the only/first supported) volume on the source.
+fn open_volume<'a>(
     src: &'a mut dyn recover_core::device::BlockSource,
     which: Option<u32>,
-) -> Result<NtfsVolume<'a>> {
+) -> Result<Box<dyn Volume + 'a>> {
     let report = scan(src).context("scanning for volumes")?;
-    let ntfs: Vec<_> = report.volumes.iter().filter(|v| v.fs == FsType::Ntfs).collect();
+    let usable: Vec<_> = report.volumes.iter().filter(|v| supported(v.fs)).collect();
     let vol = match which {
         Some(idx) => report
             .volumes
             .iter()
             .find(|v| v.index == idx)
             .with_context(|| format!("no volume #{idx}; `recover scan` lists them"))?,
-        None => match ntfs.as_slice() {
+        None => match usable.as_slice() {
             [] => bail!(
-                "no NTFS volume found (found: {}). FAT32/exFAT recovery is milestone 5.",
+                "no NTFS/FAT32/exFAT volume found (found: {}). Carving (milestone 6) will \
+                 handle unrecognized data.",
                 if report.volumes.is_empty() {
                     "nothing".to_string()
                 } else {
@@ -61,31 +69,48 @@ fn open_ntfs_volume<'a>(
             [one] => one,
             many => {
                 eprintln!(
-                    "note: {} NTFS volumes; using #{} (pick another with --volume)",
+                    "note: {} recoverable volumes; using #{} {} (pick another with --volume)",
                     many.len(),
-                    many[0].index
+                    many[0].index,
+                    many[0].fs_name
                 );
                 many[0]
             }
         },
     };
-    if vol.fs != FsType::Ntfs {
-        bail!("volume #{} is {}, not NTFS", vol.index, vol.fs_name);
-    }
     let offset = vol.offset_bytes;
-    NtfsVolume::open(src, offset).context("opening NTFS volume")
+    match vol.fs {
+        FsType::Ntfs => Ok(Box::new(NtfsVolume::open(src, offset).context("opening NTFS volume")?)),
+        FsType::Fat32 => {
+            Ok(Box::new(FatVolume::open(src, offset).context("opening FAT32 volume")?))
+        }
+        FsType::ExFat => {
+            Ok(Box::new(ExfatVolume::open(src, offset).context("opening exFAT volume")?))
+        }
+        other => bail!(
+            "volume #{} is {:?}; only NTFS, FAT32 and exFAT support metadata recovery \
+             (try carving once milestone 6 lands)",
+            vol.index,
+            other
+        ),
+    }
 }
 
 fn list_volume_files(
     src: &mut dyn recover_core::device::BlockSource,
     which: Option<u32>,
-) -> Result<(NtfsVolume<'_>, Vec<NtfsFile>)> {
-    let mut vol = open_ntfs_volume(src, which)?;
+) -> Result<(Box<dyn Volume + '_>, Vec<FileEntry>)> {
+    let mut vol = open_volume(src, which)?;
+    eprintln!("filesystem: {}", vol.fs_name());
     let mut last = 0u64;
     let files = vol.list_files(&mut |n, total| {
-        // Cheap progress on stderr every ~64k records for huge MFTs.
+        // Cheap progress on stderr every ~64k records/entries.
         if n % 65536 == 0 && n > 0 && n != last {
-            eprint!("\rreading MFT: {n}/{total} records");
+            if total > 0 {
+                eprint!("\rreading metadata: {n}/{total}");
+            } else {
+                eprint!("\rreading metadata: {n} entries");
+            }
             last = n;
         }
     })?;
@@ -122,7 +147,7 @@ pub fn cmd_files(args: FilesArgs) -> Result<i32> {
     for f in &files {
         println!(
             "{:<8} {:<8} {:<12} {:>9}  {:<16} {}",
-            f.record,
+            f.id,
             if !f.deleted {
                 "active"
             } else if f.is_dir {
@@ -169,12 +194,12 @@ pub fn cmd_restore(args: RestoreArgs) -> Result<i32> {
     let mut src = open_source(&args.target, args.device, args.sector)?;
     let (mut vol, files) = list_volume_files(src.as_mut(), args.volume)?;
 
-    let wanted: Vec<&NtfsFile> = if args.all_deleted {
+    let wanted: Vec<&FileEntry> = if args.all_deleted {
         files.iter().filter(|f| f.deleted && !f.is_dir).collect()
     } else {
         let ids: HashSet<u64> = args.ids.iter().copied().collect();
-        let found: Vec<&NtfsFile> = files.iter().filter(|f| ids.contains(&f.record)).collect();
-        let have: HashSet<u64> = found.iter().map(|f| f.record).collect();
+        let found: Vec<&FileEntry> = files.iter().filter(|f| ids.contains(&f.id)).collect();
+        let have: HashSet<u64> = found.iter().map(|f| f.id).collect();
         for id in &ids {
             if !have.contains(id) {
                 bail!("record {id} not found (see `recover files`)");
@@ -206,7 +231,7 @@ pub fn cmd_restore(args: RestoreArgs) -> Result<i32> {
                 continue;
             }
         };
-        match vol.extract_to(f.record, &mut out) {
+        match vol.extract_to(f.id, &mut out) {
             Ok(n) => {
                 out.flush().ok();
                 let note = match f.confidence {
@@ -239,7 +264,7 @@ pub fn cmd_restore(args: RestoreArgs) -> Result<i32> {
     Ok(if failed > 0 { 3 } else { 0 })
 }
 
-fn confidence_str(f: &NtfsFile) -> String {
+fn confidence_str(f: &FileEntry) -> String {
     if !f.deleted {
         return "-".into();
     }

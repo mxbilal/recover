@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::io;
 
 use recover_device::BlockSource;
-use serde::Serialize;
+
+use crate::entry::{Confidence, FileEntry, Volume};
 
 use super::boot::{parse_ntfs_boot, NtfsBoot};
 use super::record::{parse_record, ParsedRecord};
@@ -22,39 +23,6 @@ const MAX_PATH_DEPTH: usize = 64;
 const MAX_BITMAP_BYTES: u64 = 64 << 20;
 /// MFT iteration cap: 16 M records = 16 GiB of MFT; beyond that is crafted.
 const MAX_RECORDS: u64 = 16 << 20;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Confidence {
-    /// Resident data: lived inside the MFT record itself, fully intact.
-    Resident,
-    /// No cluster of the file is currently marked allocated.
-    Good,
-    /// Some clusters have been reallocated; percent likely overwritten.
-    PartlyOverwritten,
-    /// Could not judge ($Bitmap unavailable, attribute list, ...).
-    Unknown,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct NtfsFile {
-    pub record: u64,
-    pub deleted: bool,
-    pub is_dir: bool,
-    pub name: String,
-    /// Reconstructed path ("docs/report.pdf"); a leading "?/" marks a broken
-    /// or reused parent chain (the true location is unknowable).
-    pub path: String,
-    pub size: u64,
-    /// FILETIME 100ns ticks since 1601 (0 = unknown).
-    pub created: u64,
-    pub modified: u64,
-    pub confidence: Confidence,
-    /// 0-100: share of this file's clusters now allocated to something else.
-    pub overwritten_pct: u8,
-    pub has_attr_list: bool,
-    pub ads_count: u32,
-}
 
 pub struct NtfsVolume<'a> {
     src: &'a mut dyn BlockSource,
@@ -212,7 +180,7 @@ impl<'a> NtfsVolume<'a> {
 
     /// Walk the whole MFT. Returns the files (and directories) found, with
     /// paths reconstructed and deleted entries scored for overwrite.
-    pub fn list_files(&mut self, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Vec<NtfsFile>> {
+    pub fn list_files(&mut self, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Vec<FileEntry>> {
         let count = self.record_count();
         let mut parsed: Vec<ParsedRecord> = Vec::new();
         // record -> (name, parent, in_use, seq) for path reconstruction.
@@ -283,8 +251,15 @@ impl<'a> NtfsVolume<'a> {
             } else {
                 name_attr.real_size
             };
-            out.push(NtfsFile {
-                record: p.record_no,
+            let mut notes = Vec::new();
+            if p.has_attr_list {
+                notes.push("attribute list: recovery may be partial".to_string());
+            }
+            if p.ads_count > 0 {
+                notes.push(format!("{} alternate data stream(s) not restored", p.ads_count));
+            }
+            out.push(FileEntry {
+                id: p.record_no,
                 deleted,
                 is_dir: p.is_dir,
                 name: name_attr.name.clone(),
@@ -294,8 +269,7 @@ impl<'a> NtfsVolume<'a> {
                 modified: p.std_modified,
                 confidence: if p.has_attr_list { Confidence::Unknown } else { confidence },
                 overwritten_pct: pct,
-                has_attr_list: p.has_attr_list,
-                ads_count: p.ads_count,
+                notes,
             });
         }
         Ok(out)
@@ -333,7 +307,7 @@ impl<'a> NtfsVolume<'a> {
     /// Stream a file's contents to `write` in bounded chunks. Returns bytes
     /// written. For deleted files this reads whatever the clusters hold NOW
     /// — the caller shows confidence for honesty.
-    pub fn extract_to(
+    pub fn extract_record(
         &mut self,
         record_no: u64,
         write: &mut dyn io::Write,
@@ -359,5 +333,17 @@ impl<'a> NtfsVolume<'a> {
             done += n as u64;
         }
         Ok(done)
+    }
+}
+
+impl Volume for NtfsVolume<'_> {
+    fn fs_name(&self) -> &'static str {
+        "NTFS"
+    }
+    fn list_files(&mut self, progress: &mut dyn FnMut(u64, u64)) -> io::Result<Vec<FileEntry>> {
+        NtfsVolume::list_files(self, progress)
+    }
+    fn extract_to(&mut self, id: u64, write: &mut dyn io::Write) -> io::Result<u64> {
+        self.extract_record(id, write)
     }
 }

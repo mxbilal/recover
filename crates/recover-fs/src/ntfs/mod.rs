@@ -12,7 +12,7 @@ pub mod runs;
 pub mod volume;
 
 pub use boot::NtfsBoot;
-pub use volume::{Confidence, NtfsFile, NtfsVolume};
+pub use volume::NtfsVolume;
 
 #[cfg(test)]
 mod synth_tests;

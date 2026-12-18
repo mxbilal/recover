@@ -132,7 +132,8 @@ pub(crate) mod testutil {
         s[16] = 2; // num FATs
         // root entries (17) = 0, fat_sz16 (22) = 0, total16 (19) = 0 already
         s[32..36].copy_from_slice(&62500000u32.to_le_bytes()); // total32
-        s[36..40].copy_from_slice(&7627u32.to_le_bytes()); // fat_sz32
+        // FAT large enough for the ~7.8M clusters this geometry implies.
+        s[36..40].copy_from_slice(&61084u32.to_le_bytes()); // fat_sz32
         s[44..48].copy_from_slice(&2u32.to_le_bytes()); // root cluster
         s[71..82].copy_from_slice(label);
         s[82..90].copy_from_slice(b"FAT32   ");

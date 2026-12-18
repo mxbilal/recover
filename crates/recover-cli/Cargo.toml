@@ -1,0 +1,13 @@
+[package]
+name = "recover-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "recover: command-line interface"
+
+[[bin]]
+name = "recover"
+path = "src/main.rs"
+
+[dependencies]
+recover-core = { path = "../recover-core" }

@@ -1,0 +1,11 @@
+[package]
+name = "recover-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Recovery orchestration: scanning, restoring, verification, progress, cancellation. No UI dependency."
+
+[dependencies]
+recover-device = { path = "../recover-device" }
+recover-fs = { path = "../recover-fs" }
+recover-carve = { path = "../recover-carve" }

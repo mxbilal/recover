@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/recover-device",
+    "crates/recover-fs",
+    "crates/recover-carve",
+    "crates/recover-core",
+    "crates/recover-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = ""
+authors = []
+
+[workspace.dependencies]
+# Pinned once Phase 1 starts; listed here so every crate shares versions.
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[profile.release]
+lto = "thin"

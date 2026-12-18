@@ -117,6 +117,11 @@ pub fn enumerate_disks() -> Enumeration {
     }
 }
 
+/// Drive letters of volumes living on one physical disk ("E:").
+pub fn volumes_on_disk(disk: u32) -> Vec<String> {
+    volume_letters_by_disk().remove(&disk).unwrap_or_default()
+}
+
 /// Map disk index -> drive letters ("E:") using GetLogicalDrives +
 /// IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS per letter. Letters whose volumes
 /// can't be opened or queried (network drives, BitLocker-locked, ...) are

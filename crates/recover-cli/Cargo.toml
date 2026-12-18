@@ -14,4 +14,6 @@ path = "src/main.rs"
 recover-core = { path = "../recover-core" }
 anyhow.workspace = true
 clap.workspace = true
+ctrlc.workspace = true
+indicatif.workspace = true
 serde_json.workspace = true

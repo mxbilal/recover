@@ -86,6 +86,12 @@ impl ReadOnlyDevice {
         &self.path
     }
 
+    /// Raw handle for positioned reads (crate-internal; the public API never
+    /// exposes it, so no caller can smuggle it into a write).
+    pub(crate) fn raw_handle(&self) -> HANDLE {
+        self.handle
+    }
+
     /// DeviceIoControl with an output buffer; returns bytes written.
     fn ioctl(&self, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<u32> {
         let mut returned = 0u32;

@@ -3,6 +3,11 @@
 //! Milestone 1: `recover list`. Human table by default; `--json` emits one
 //! JSON object (the future GUI talks to this binary over that output).
 
+#[cfg(windows)]
+mod image;
+
+use std::path::PathBuf;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
@@ -25,13 +30,67 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Copy a whole device to a sparse image file (read-only on the source,
+    /// skips then scrapes bad sectors, resumable via <out>.map)
+    Image {
+        /// Physical drive number from `recover list` (the # column)
+        #[arg(long)]
+        device: u32,
+        /// Image file to write; must be on a different drive than --device
+        #[arg(long)]
+        out: PathBuf,
+        /// Copy-pass read size in MiB (1-64)
+        #[arg(long, default_value_t = 1)]
+        chunk_mib: u32,
+        /// Extra passes over still-bad sectors
+        #[arg(long, default_value_t = 0)]
+        retries: u32,
+        /// Overwrite an existing image that has no mapfile to resume from
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command {
-        Command::List { json } => cmd_list(json),
-    }
+    let code = match cli.command {
+        Command::List { json } => {
+            cmd_list(json)?;
+            0
+        }
+        Command::Image {
+            device,
+            out,
+            chunk_mib,
+            retries,
+            force,
+        } => cmd_image(ImageArgs {
+            device,
+            out,
+            chunk_mib,
+            retries,
+            force,
+        })?,
+    };
+    std::process::exit(code)
+}
+
+pub struct ImageArgs {
+    pub device: u32,
+    pub out: PathBuf,
+    pub chunk_mib: u32,
+    pub retries: u32,
+    pub force: bool,
+}
+
+#[cfg(windows)]
+fn cmd_image(args: ImageArgs) -> Result<i32> {
+    image::cmd_image(args)
+}
+
+#[cfg(not(windows))]
+fn cmd_image(_args: ImageArgs) -> Result<i32> {
+    anyhow::bail!("`recover image` reads Windows raw devices; this build is not for Windows")
 }
 
 #[cfg(windows)]

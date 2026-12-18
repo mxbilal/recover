@@ -12,14 +12,20 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = ""
-authors = []
+repository = "https://github.com/mxbilal/recover"
 
 [workspace.dependencies]
-# Pinned once Phase 1 starts; listed here so every crate shares versions.
 anyhow = "1"
-thiserror = "2"
-tracing = "0.1"
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
 
 [profile.release]
 lto = "thin"

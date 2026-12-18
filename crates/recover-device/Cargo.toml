@@ -3,6 +3,11 @@ name = "recover-device"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Read-only raw device access, drive enumeration, and imaging (Phase 1)"
 
 [dependencies]
+serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

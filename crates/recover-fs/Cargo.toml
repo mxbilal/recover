@@ -3,6 +3,7 @@ name = "recover-fs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Forensic read-only parsers for NTFS, FAT32 and exFAT, deleted-entry aware (Phase 1)"
 
 [dependencies]

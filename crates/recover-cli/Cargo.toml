@@ -3,6 +3,7 @@ name = "recover-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "recover: command-line interface"
 
 [[bin]]
@@ -11,3 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 recover-core = { path = "../recover-core" }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true

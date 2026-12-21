@@ -6,6 +6,7 @@ members = [
     "crates/recover-carve",
     "crates/recover-core",
     "crates/recover-cli",
+    "apps/gui/src-tauri",
 ]
 
 [workspace.package]

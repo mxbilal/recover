@@ -3,8 +3,9 @@
 A free, open-source data recovery tool for Windows. Recovers deleted files from
 USB flash drives, SD cards, and hard drives (internal and external).
 
-**Status: Phase 1 complete — full CLI.** All seven milestones are implemented
-and tested; a Tauri + React GUI is the next phase. Research notes live in
+**Status: Phase 1 complete (full CLI) · Phase 2 started (desktop GUI).**
+All seven CLI milestones are implemented and tested, and a Tauri 2 + React
+desktop app lives in `apps/gui`. Research notes live in
 [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Usage
@@ -55,7 +56,19 @@ destroyed filesystems. Every recovered file gets an honest verdict
 | `crates/recover-core` | Recovery orchestration, progress, cancellation, verification — no UI dependency |
 | `crates/recover-cli` | `recover` command-line interface |
 
-A Tauri v2 + React GUI is planned after the CLI milestones.
+| `apps/gui` | Desktop app: React frontend + Tauri 2 backend linking `recover-core` directly |
+
+### Running the GUI (dev)
+
+Needs Node.js LTS and the Rust toolchain:
+
+```powershell
+cd apps/gui; npm install; npm run tauri dev
+```
+
+The GUI works fully on disk images without elevation. Scanning a live drive
+needs the app started as administrator (drive cards say so). The restore
+screen shows the same per-file verification verdicts as the CLI.
 
 ## License
 

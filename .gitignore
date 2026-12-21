@@ -17,7 +17,11 @@ Cargo.lock.orig
 Thumbs.db
 desktop.ini
 
-# Tauri (later)
-/src-tauri/target/
+# Tauri / frontend
 node_modules/
 dist/
+apps/gui/src-tauri/gen/
+
+# machine-specific test helpers
+scripts/test-usb-image.ps1
+scripts/image-usb*.ps1

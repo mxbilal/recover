@@ -18,6 +18,7 @@ import {
   onImageProgress,
   onProgress,
   openFolder,
+  previewFile,
   relaunchElevated,
   restoreFiles,
   scanSource,
@@ -333,14 +334,12 @@ function SourcesScreen({
                   onClick={() => {
                     const d = picked;
                     setPicked(null);
-                    onOpen(
-                      { kind: "device", index: d.index },
-                      driveLabel(d),
-                    );
+                    onOpen({ kind: "device", index: d.index }, driveLabel(d));
                   }}
                 >
                   <div className="choice-title">
-                    ⚡ Quick scan <span className="chip chip-accent">recommended</span>
+                    ⚡ Quick scan{" "}
+                    <span className="chip chip-accent">recommended</span>
                   </div>
                   <div className="muted">
                     Reads only the drive's file tables — takes seconds to a few
@@ -442,7 +441,9 @@ function ImagingScreen({
           setLogs((ls) => [
             ...ls,
             `image complete: ${formatSize(s.rescued)} rescued` +
-              (s.bad > 0 ? `, ${formatSize(s.bad)} unreadable (zero-filled)` : ", no bad sectors"),
+              (s.bad > 0
+                ? `, ${formatSize(s.bad)} unreadable (zero-filled)`
+                : ", no bad sectors"),
           ]);
           onDone(s.out);
         }
@@ -483,7 +484,10 @@ function ImagingScreen({
             </div>
           </div>
           <div className="stat">
-            <div className="stat-big" style={{ color: prog?.bad ? "var(--danger)" : undefined }}>
+            <div
+              className="stat-big"
+              style={{ color: prog?.bad ? "var(--danger)" : undefined }}
+            >
               {formatSize(prog?.bad ?? 0)}
             </div>
             <div className="muted">unreadable (skipped)</div>
@@ -588,9 +592,7 @@ function VolumesScreen({
           );
         })}
         {report.volumes.length === 0 && (
-          <div className="muted">
-            No recognizable filesystem on this source.
-          </div>
+          <div className="muted">No recognizable filesystem on this source.</div>
         )}
       </div>
     </main>
@@ -599,17 +601,66 @@ function VolumesScreen({
 
 /* ───────────────────────── files ───────────────────────── */
 
+const CATEGORIES: Record<string, { label: string; icon: string; exts: string[] }> = {
+  images: {
+    label: "Photos",
+    icon: "🖼",
+    exts: "jpg jpeg png gif webp bmp heic heif tif tiff avif raw cr2 nef arw dng psd svg ico".split(" "),
+  },
+  videos: {
+    label: "Videos",
+    icon: "🎬",
+    exts: "mp4 mov avi mkv webm wmv flv m4v mpg mpeg 3gp mts".split(" "),
+  },
+  audio: {
+    label: "Audio",
+    icon: "🎵",
+    exts: "mp3 wav flac ogg m4a aac wma opus mid".split(" "),
+  },
+  docs: {
+    label: "Documents",
+    icon: "📄",
+    exts: "doc docx pdf txt rtf odt xls xlsx csv ppt pptx md eml msg html htm".split(" "),
+  },
+  archives: {
+    label: "Archives",
+    icon: "🗜",
+    exts: "zip rar 7z gz tar bz2 xz iso cab".split(" "),
+  },
+};
+
+function extOf(name: string): string {
+  const i = name.lastIndexOf(".");
+  return i > 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+
+function categoryOf(name: string): string {
+  const e = extOf(name);
+  for (const [key, c] of Object.entries(CATEGORIES)) {
+    if (c.exts.includes(e)) return key;
+  }
+  return "other";
+}
+
 function fileEmoji(name: string, isDir: boolean): string {
   if (isDir) return "📁";
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  if (["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "tif", "tiff"].includes(ext)) return "🖼";
-  if (["mp4", "mov", "avi", "mkv", "webm", "wmv"].includes(ext)) return "🎬";
-  if (["mp3", "wav", "flac", "ogg", "m4a"].includes(ext)) return "🎵";
-  if (["doc", "docx", "pdf", "txt", "rtf", "odt"].includes(ext)) return "📄";
-  if (["xls", "xlsx", "csv"].includes(ext)) return "📊";
-  if (["zip", "rar", "7z", "gz"].includes(ext)) return "🗜";
-  return "📦";
+  const cat = categoryOf(name);
+  return cat === "other" ? "📦" : CATEGORIES[cat].icon;
 }
+
+const PREVIEWABLE = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif"]);
+const MIME: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+  avif: "image/avif",
+};
+
+type SortKey = "name" | "size" | "modified";
 
 function FilesScreen({
   source,
@@ -625,9 +676,14 @@ function FilesScreen({
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [filter, setFilter] = useState("");
   const [deletedOnly, setDeletedOnly] = useState(true);
+  const [category, setCategory] = useState<string>("all");
+  const [mode, setMode] = useState<"folders" | "flat">("folders");
+  const [cwd, setCwd] = useState<string[]>([]);
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [restoring, setRestoring] = useState(false);
   const [results, setResults] = useState<{ files: RestoredFile[]; dest: string } | null>(null);
+  const [preview, setPreview] = useState<FileEntry | null>(null);
 
   useEffect(() => {
     let un: (() => void) | undefined;
@@ -643,19 +699,64 @@ function FilesScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const shown = useMemo(() => {
-    if (!all) return [];
-    const q = filter.toLowerCase();
-    return all
-      .filter((f) => (deletedOnly ? f.deleted : true))
-      .filter((f) => !q || f.path.toLowerCase().includes(q))
-      .slice(0, 5000);
-  }, [all, filter, deletedOnly]);
+  // search or category active -> flat results regardless of mode
+  const searching = filter.trim() !== "" || category !== "all";
 
-  const selectable = useMemo(() => shown.filter((f) => !f.is_dir), [shown]);
+  const matchesFilters = useCallback(
+    (f: FileEntry) => {
+      if (deletedOnly && !f.deleted) return false;
+      if (category !== "all" && categoryOf(f.name) !== category) return false;
+      const q = filter.trim().toLowerCase();
+      if (q && !f.path.toLowerCase().includes(q)) return false;
+      return true;
+    },
+    [deletedOnly, category, filter],
+  );
+
+  const prefix = cwd.length ? cwd.join("/") + "/" : "";
+
+  const { dirs, files, capped } = useMemo(() => {
+    if (!all) return { dirs: [] as FileEntry[], files: [] as FileEntry[], capped: false };
+    let files: FileEntry[];
+    let dirs: FileEntry[] = [];
+    if (searching || mode === "flat") {
+      files = all.filter((f) => !f.is_dir && matchesFilters(f));
+    } else {
+      // folder mode: entries directly inside cwd
+      files = all.filter(
+        (f) =>
+          !f.is_dir &&
+          f.path.startsWith(prefix) &&
+          !f.path.slice(prefix.length).includes("/") &&
+          matchesFilters(f),
+      );
+      dirs = all.filter(
+        (f) =>
+          f.is_dir &&
+          f.path.startsWith(prefix) &&
+          f.path.length > prefix.length &&
+          !f.path.slice(prefix.length).includes("/"),
+      );
+      dirs.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    const cmp = (a: FileEntry, b: FileEntry) => {
+      const d =
+        sort.key === "name"
+          ? a.name.localeCompare(b.name)
+          : sort.key === "size"
+            ? a.size - b.size
+            : a.modified - b.modified;
+      return d * sort.dir;
+    };
+    files.sort(cmp);
+    const capped = files.length > 5000;
+    return { dirs, files: capped ? files.slice(0, 5000) : files, capped };
+  }, [all, searching, mode, prefix, matchesFilters, sort]);
+
+  const selectable = files;
   const selectedSize = useMemo(
-    () => selectable.filter((f) => selected.has(f.id)).reduce((a, f) => a + f.size, 0),
-    [selectable, selected],
+    () => (all ? all.filter((f) => selected.has(f.id)).reduce((a, f) => a + f.size, 0) : 0),
+    [all, selected],
   );
 
   const toggle = (id: number) => {
@@ -667,15 +768,29 @@ function FilesScreen({
 
   const allSelected = selectable.length > 0 && selectable.every((f) => selected.has(f.id));
 
-  const doRestore = async () => {
+  const header = (key: SortKey, label: string, right = false) => (
+    <th
+      className="sortable"
+      style={right ? { textAlign: "right" } : undefined}
+      onClick={() =>
+        setSort((s) => ({ key, dir: s.key === key ? ((-s.dir) as 1 | -1) : key === "name" ? 1 : -1 }))
+      }
+    >
+      {label}
+      {sort.key === key && <span className="sort-arrow">{sort.dir === 1 ? "▲" : "▼"}</span>}
+    </th>
+  );
+
+  const doRestore = async (ids: number[]) => {
     const dest = await open({ title: "Restore into which folder?", directory: true });
     if (typeof dest !== "string") return;
     setRestoring(true);
     setError(null);
     try {
-      const res = await restoreFiles(source, volume, [...selected], dest);
+      const res = await restoreFiles(source, volume, ids, dest);
       setResults({ files: res, dest });
       setSelected(new Set());
+      setPreview(null);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -698,8 +813,25 @@ function FilesScreen({
       <div className="toolbar">
         <h1>Recoverable files</h1>
         {fsName && <span className="chip">{fsName}</span>}
-        {all && <span className="muted">{shown.length} shown</span>}
         <span className="grow" />
+        <div className="segmented">
+          <button
+            className={mode === "folders" && !searching ? "seg on" : "seg"}
+            onClick={() => {
+              setMode("folders");
+              setCategory("all");
+              setFilter("");
+            }}
+          >
+            Folders
+          </button>
+          <button
+            className={mode === "flat" || searching ? "seg on" : "seg"}
+            onClick={() => setMode("flat")}
+          >
+            All files
+          </button>
+        </div>
         <input
           className="search"
           placeholder="Search names and folders…"
@@ -716,6 +848,48 @@ function FilesScreen({
         </label>
       </div>
 
+      <div className="cat-row">
+        <button
+          className={"chip cat" + (category === "all" ? " chip-accent" : "")}
+          onClick={() => setCategory("all")}
+        >
+          Everything
+        </button>
+        {Object.entries(CATEGORIES).map(([key, c]) => (
+          <button
+            key={key}
+            className={"chip cat" + (category === key ? " chip-accent" : "")}
+            onClick={() => setCategory(category === key ? "all" : key)}
+          >
+            {c.icon} {c.label}
+          </button>
+        ))}
+        <span className="grow" />
+        {all && (
+          <span className="muted">
+            {files.length}
+            {capped ? "+" : ""} file{files.length === 1 ? "" : "s"}
+            {capped ? " (showing the first 5000 — narrow it down)" : ""}
+          </span>
+        )}
+      </div>
+
+      {!searching && mode === "folders" && (
+        <div className="breadcrumb">
+          <button className="crumb" onClick={() => setCwd([])}>
+            🏠 Home
+          </button>
+          {cwd.map((seg, i) => (
+            <span key={i} style={{ display: "contents" }}>
+              <span className="crumb-sep">›</span>
+              <button className="crumb" onClick={() => setCwd(cwd.slice(0, i + 1))}>
+                {seg === "?" ? "lost folders" : seg}
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       {all === null ? (
         <div className="big-wait">
           <div className="spinner" />
@@ -724,19 +898,19 @@ function FilesScreen({
             <progress value={progress[0]} max={progress[1]} />
           )}
         </div>
-      ) : shown.length === 0 ? (
+      ) : dirs.length === 0 && files.length === 0 ? (
         <div className="big-wait">
           {deletedOnly ? (
             <>
-              No deleted files remain on this volume.
+              Nothing deleted here.
               <br />
               <span className="muted" style={{ fontSize: "var(--fs-app)" }}>
-                Every trace has been reused or wiped — untick “deleted only” to
-                browse existing files instead.
+                Try another folder, a different category, or untick “deleted
+                only” to browse existing files.
               </span>
             </>
           ) : (
-            "Nothing matches the search."
+            "Nothing matches."
           )}
         </div>
       ) : (
@@ -747,39 +921,53 @@ function FilesScreen({
                 <input
                   type="checkbox"
                   checked={allSelected}
-                  onChange={() =>
-                    setSelected(
-                      allSelected ? new Set() : new Set(selectable.map((f) => f.id)),
-                    )
-                  }
+                  onChange={() => {
+                    const next = new Set(selected);
+                    if (allSelected) selectable.forEach((f) => next.delete(f.id));
+                    else selectable.forEach((f) => next.add(f.id));
+                    setSelected(next);
+                  }}
                 />
               </th>
-              <th>Name</th>
-              <th style={{ textAlign: "right" }}>Size</th>
-              <th style={{ textAlign: "right" }}>Modified</th>
+              {header("name", "Name")}
+              {header("size", "Size", true)}
+              {header("modified", "Modified", true)}
               <th>Chances</th>
             </tr>
           </thead>
           <tbody>
-            {shown.map((f) => (
+            {dirs.map((d) => (
+              <tr key={`d${d.id}`} className="dir-row" onClick={() => setCwd([...cwd, d.name])}>
+                <td></td>
+                <td className="path">
+                  📁 <span className="fname">{d.name === "?" ? "lost folders" : d.name}</span>
+                  {d.deleted && <span className="chip chip-bad" style={{ marginLeft: 8 }}>deleted</span>}
+                </td>
+                <td className="num">—</td>
+                <td className="num">{formatTime(d.modified)}</td>
+                <td className="muted">open ›</td>
+              </tr>
+            ))}
+            {files.map((f) => (
               <tr
                 key={f.id}
                 className={selected.has(f.id) ? "sel" : ""}
-                onClick={() => !f.is_dir && toggle(f.id)}
+                onClick={() => setPreview(f)}
               >
-                <td>
-                  {!f.is_dir && (
-                    <input type="checkbox" checked={selected.has(f.id)} readOnly />
-                  )}
+                <td onClick={(e) => e.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    checked={selected.has(f.id)}
+                    onChange={() => toggle(f.id)}
+                  />
                 </td>
                 <td className="path">
-                  {fileEmoji(f.name, f.is_dir)}{" "}
-                  <span className="fname">{f.name}</span>
-                  {f.path !== f.name && (
-                    <span className="muted"> — {f.path}</span>
+                  {fileEmoji(f.name, false)} <span className="fname">{f.name}</span>
+                  {(searching || mode === "flat") && f.path !== f.name && (
+                    <span className="muted"> — {f.path.slice(0, f.path.length - f.name.length - 1)}</span>
                   )}
                 </td>
-                <td className="num">{f.is_dir ? "—" : formatSize(f.size)}</td>
+                <td className="num">{formatSize(f.size)}</td>
                 <td className="num">{formatTime(f.modified)}</td>
                 <td>
                   <ConfidenceBadge f={f} />
@@ -799,12 +987,143 @@ function FilesScreen({
           <button className="ghost" onClick={() => setSelected(new Set())}>
             Clear
           </button>
-          <button className="primary" disabled={restoring} onClick={doRestore}>
+          <button
+            className="primary"
+            disabled={restoring}
+            onClick={() => doRestore([...selected])}
+          >
             {restoring ? "Restoring…" : "Restore selected…"}
           </button>
         </div>
       )}
+
+      {preview && (
+        <PreviewPanel
+          entry={preview}
+          source={source}
+          volume={volume}
+          selected={selected.has(preview.id)}
+          onToggle={() => toggle(preview.id)}
+          onRestore={() => doRestore([preview.id])}
+          onClose={() => setPreview(null)}
+          restoring={restoring}
+        />
+      )}
     </main>
+  );
+}
+
+function PreviewPanel({
+  entry,
+  source,
+  volume,
+  selected,
+  onToggle,
+  onRestore,
+  onClose,
+  restoring,
+}: {
+  entry: FileEntry;
+  source: Source;
+  volume: number | null;
+  selected: boolean;
+  onToggle: () => void;
+  onRestore: () => void;
+  onClose: () => void;
+  restoring: boolean;
+}) {
+  const ext = extOf(entry.name);
+  const canShow = PREVIEWABLE.has(ext);
+  const [dataUrl, setDataUrl] = useState<string | null>(null);
+  const [state, setState] = useState<"loading" | "ok" | "none" | "error">(
+    canShow ? "loading" : "none",
+  );
+
+  useEffect(() => {
+    let dead = false;
+    setDataUrl(null);
+    if (!canShow) {
+      setState("none");
+      return;
+    }
+    setState("loading");
+    previewFile(source, volume, entry.id)
+      .then((p) => {
+        if (dead) return;
+        setDataUrl(`data:${MIME[ext] ?? "application/octet-stream"};base64,${p.base64}`);
+        setState("ok");
+      })
+      .catch(() => !dead && setState("error"));
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry.id]);
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal preview-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="preview-head">
+          <span style={{ fontSize: 20 }}>{fileEmoji(entry.name, false)}</span>
+          <div className="grow" style={{ minWidth: 0 }}>
+            <div className="fname" style={{ fontSize: "var(--fs-lg)", fontWeight: 650 }}>
+              {entry.name}
+            </div>
+            <div className="muted" style={{ fontSize: "var(--fs-sm)" }}>
+              {entry.path}
+            </div>
+          </div>
+          <button className="ghost" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+
+        <div className="preview-body">
+          {state === "loading" && (
+            <div className="preview-wait">
+              <div className="spinner" />
+              Reading from the drive…
+            </div>
+          )}
+          {state === "ok" && dataUrl && (
+            <img
+              src={dataUrl}
+              alt={entry.name}
+              onError={() => setState("error")}
+            />
+          )}
+          {state === "error" && (
+            <div className="preview-wait muted">
+              This picture is too damaged to display — it may still partially
+              recover.
+            </div>
+          )}
+          {state === "none" && (
+            <div className="preview-wait muted">
+              No preview for this file type — recover it to open it.
+            </div>
+          )}
+        </div>
+
+        <div className="preview-meta">
+          <span className="chip">{formatSize(entry.size)}</span>
+          <span className="chip">{formatTime(entry.modified)}</span>
+          <ConfidenceBadge f={entry} />
+          {entry.notes.map((n, i) => (
+            <span key={i} className="chip chip-warn">
+              {n}
+            </span>
+          ))}
+        </div>
+
+        <div className="modal-actions">
+          <button onClick={onToggle}>{selected ? "✓ Selected" : "Add to selection"}</button>
+          <button className="primary" disabled={restoring} onClick={onRestore}>
+            {restoring ? "Restoring…" : "Recover this file…"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

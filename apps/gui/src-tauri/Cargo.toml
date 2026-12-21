@@ -11,6 +11,8 @@ description = "Desktop GUI for recover (Tauri 2 + React)"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# MIT OR Apache-2.0
+base64 = "0.22"
 recover-core = { path = "../../../crates/recover-core" }
 serde.workspace = true
 serde_json.workspace = true

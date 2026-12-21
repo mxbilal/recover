@@ -261,6 +261,63 @@ async fn restore_files(
     .map_err(|e| e.to_string())?
 }
 
+/// Extract a file's bytes (capped) so the UI can show a preview before the
+/// user decides to recover it. Reads from the source exactly like a restore —
+/// read-only, nothing written anywhere.
+#[tauri::command]
+async fn preview_file(
+    source: Source,
+    volume: Option<u32>,
+    id: u64,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        const CAP: usize = 24 << 20; // enough for photos; videos only need headers
+
+        struct CapWriter {
+            buf: Vec<u8>,
+            truncated: bool,
+        }
+        impl std::io::Write for CapWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                let room = CAP.saturating_sub(self.buf.len());
+                if room == 0 {
+                    self.truncated = true;
+                } else {
+                    self.buf.extend_from_slice(&data[..room.min(data.len())]);
+                    if data.len() > room {
+                        self.truncated = true;
+                    }
+                }
+                Ok(data.len()) // swallow the rest; preview only needs the head
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut src = open_source(&source)?;
+        let mut vol = open_volume(src.as_mut(), volume)?;
+        let mut w = CapWriter { buf: Vec::new(), truncated: false };
+        // NTFS can extract by record id directly; FAT/exFAT need the walk
+        // that builds their id -> location cache first.
+        if vol.extract_to(id, &mut w).is_err() {
+            w.buf.clear();
+            w.truncated = false;
+            vol.list_files(&mut |_, _| {}).map_err(|e| e.to_string())?;
+            vol.extract_to(id, &mut w)
+                .map_err(|e| format!("reading file: {e}"))?;
+        }
+        use base64::Engine as _;
+        Ok(serde_json::json!({
+            "base64": base64::engine::general_purpose::STANDARD.encode(&w.buf),
+            "len": w.buf.len(),
+            "truncated": w.truncated,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 static IMAGE_CANCEL: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
@@ -492,6 +549,7 @@ fn main() {
             scan_source,
             list_recoverable,
             restore_files,
+            preview_file,
             image_device,
             cancel_image,
             relaunch_elevated,

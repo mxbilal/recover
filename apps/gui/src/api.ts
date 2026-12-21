@@ -127,6 +127,15 @@ export const scanSource = (source: Source) =>
 export const listFiles = (source: Source, volume: number | null) =>
   invoke<FileList>("list_recoverable", { source, volume });
 
+export interface Preview {
+  base64: string;
+  len: number;
+  truncated: boolean;
+}
+
+export const previewFile = (source: Source, volume: number | null, id: number) =>
+  invoke<Preview>("preview_file", { source, volume, id });
+
 export const restoreFiles = (
   source: Source,
   volume: number | null,

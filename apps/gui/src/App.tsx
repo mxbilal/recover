@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
+  CarveFound,
+  CarveSummary,
   Drive,
   DriveList,
   FileEntry,
@@ -8,12 +10,16 @@ import {
   RestoredFile,
   ScanReport,
   Source,
+  cancelCarve,
   cancelImage,
+  carveSource,
   formatSize,
   formatTime,
   imageDevice,
   listDrives,
   listFiles,
+  onCarveFound,
+  onCarveProgress,
   onImageLog,
   onImageProgress,
   onProgress,
@@ -44,9 +50,13 @@ function Logo({ size = 22 }: { size?: number }) {
 
 const FS_SUPPORTED = ["ntfs", "fat32", "exfat"];
 
+/** What to image/scan: a whole disk or a single partition letter. */
+type Target = { index?: number; letter?: string; label: string; size: number | null };
+
 type Screen =
   | { name: "sources" }
-  | { name: "imaging"; drive: Drive; out: string }
+  | { name: "imaging"; target: Target; out: string }
+  | { name: "carving"; source: Source; label: string; out: string }
   | { name: "volumes"; source: Source; label: string; report: ScanReport }
   | {
       name: "files";
@@ -135,17 +145,28 @@ export default function App() {
       {screen.name === "sources" && (
         <SourcesScreen
           onOpen={openSource}
-          onImage={(drive, out) => setScreen({ name: "imaging", drive, out })}
+          onImage={(target, out) => setScreen({ name: "imaging", target, out })}
+          onCarve={(source, label, out) =>
+            setScreen({ name: "carving", source, label, out })
+          }
           setError={setError}
           busy={busy}
         />
       )}
       {screen.name === "imaging" && (
         <ImagingScreen
-          drive={screen.drive}
+          target={screen.target}
           out={screen.out}
           onDone={(img) => openSource({ kind: "image", path: img }, imgName(img))}
           onAbort={() => setScreen({ name: "sources" })}
+        />
+      )}
+      {screen.name === "carving" && (
+        <CarvingScreen
+          source={screen.source}
+          label={screen.label}
+          out={screen.out}
+          onBack={() => setScreen({ name: "sources" })}
         />
       )}
       {screen.name === "volumes" && (
@@ -180,16 +201,20 @@ const imgName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 function SourcesScreen({
   onOpen,
   onImage,
+  onCarve,
   setError,
   busy,
 }: {
   onOpen: (s: Source, label: string) => void;
-  onImage: (drive: Drive, out: string) => void;
+  onImage: (target: Target, out: string) => void;
+  onCarve: (source: Source, label: string, out: string) => void;
   setError: (e: string | null) => void;
   busy: boolean;
 }) {
   const [drives, setDrives] = useState<DriveList | null>(null);
   const [picked, setPicked] = useState<Drive | null>(null);
+  // Which part of the picked drive: a letter, or null for the whole drive.
+  const [part, setPart] = useState<string | null | undefined>(undefined);
 
   const refresh = useCallback(() => {
     listDrives().then(setDrives).catch((e) => setError(String(e)));
@@ -207,21 +232,61 @@ function SourcesScreen({
     if (typeof path === "string") onOpen({ kind: "image", path }, imgName(path));
   };
 
-  const startImaging = async (drive: Drive) => {
-    const suggested = `${(drive.model ?? "drive").replace(/[^\w ,-]/g, "").trim() || "drive"}.img`;
-    const out = await save({
-      title: "Save the drive image as…",
-      defaultPath: suggested,
-      filters: [{ name: "Disk image", extensions: ["img"] }],
+  const driveLabel = (d: Drive) =>
+    `${[d.vendor, d.model].filter(Boolean).join(" ") || `Drive ${d.index}`}`;
+
+  const close = () => {
+    setPicked(null);
+    setPart(undefined);
+  };
+
+  /** Target from the current drive + part selection. */
+  const target = (d: Drive): Target =>
+    part
+      ? { letter: part, label: `${part}:`, size: null }
+      : { index: d.index, label: driveLabel(d), size: d.size_bytes };
+
+  const sourceOf = (d: Drive): Source =>
+    part ? { kind: "volume", letter: part } : { kind: "device", index: d.index };
+
+  const startQuick = (d: Drive) => {
+    const t = target(d);
+    const s = sourceOf(d);
+    close();
+    onOpen(s, t.label);
+  };
+
+  const startDeepScan = async (d: Drive) => {
+    const t = target(d);
+    const s = sourceOf(d);
+    const out = await open({
+      title: "Put recovered files into which folder? (must be a different drive)",
+      directory: true,
     });
     if (typeof out === "string") {
-      setPicked(null);
-      onImage(drive, out);
+      close();
+      onCarve(s, t.label, out);
     }
   };
 
-  const driveLabel = (d: Drive) =>
-    `${[d.vendor, d.model].filter(Boolean).join(" ") || `Drive ${d.index}`}`;
+  const startImaging = async (d: Drive) => {
+    const t = target(d);
+    const base = part
+      ? `drive-${part}`
+      : (d.model ?? "drive").replace(/[^\w ,-]/g, "").trim() || "drive";
+    const out = await save({
+      title: "Save the safety image as… (must be a different drive)",
+      defaultPath: `${base}.img`,
+      filters: [{ name: "Disk image", extensions: ["img"] }],
+    });
+    if (typeof out === "string") {
+      close();
+      onImage(t, out);
+    }
+  };
+
+  // Partition letters of the picked drive ("C:" -> "C").
+  const parts = (d: Drive) => d.volumes.map((v) => v.replace(":", ""));
 
   return (
     <main className="content">
@@ -302,7 +367,7 @@ function SourcesScreen({
       )}
 
       {picked && drives && (
-        <div className="overlay" onClick={() => setPicked(null)}>
+        <div className="overlay" onClick={close}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h1>{driveLabel(picked)}</h1>
             <p className="muted" style={{ marginTop: 4 }}>
@@ -318,7 +383,7 @@ function SourcesScreen({
                   Recover will restart and come straight back here.
                 </p>
                 <div className="modal-actions">
-                  <button className="ghost" onClick={() => setPicked(null)}>
+                  <button className="ghost" onClick={close}>
                     Cancel
                   </button>
                   <button className="primary" onClick={() => relaunchElevated()}>
@@ -326,42 +391,91 @@ function SourcesScreen({
                   </button>
                 </div>
               </>
+            ) : part === undefined && parts(picked).length > 1 ? (
+              <div className="choice-list">
+                <p className="muted" style={{ marginTop: 10 }}>
+                  This is one physical drive holding{" "}
+                  {picked.volumes.join(" and ")} — Windows shows partitions as
+                  separate drives. What should Recover look at?
+                </p>
+                {parts(picked).map((l) => (
+                  <div
+                    key={l}
+                    className="card choice"
+                    role="button"
+                    onClick={() => setPart(l)}
+                  >
+                    <div className="choice-title">
+                      💾 Only {l}:{" "}
+                      {l.toUpperCase() === "C" && (
+                        <span className="chip chip-warn">Windows drive</span>
+                      )}
+                    </div>
+                    <div className="muted">
+                      Just this partition — faster, and a smaller image if you
+                      make one.
+                    </div>
+                  </div>
+                ))}
+                <div className="card choice" role="button" onClick={() => setPart(null)}>
+                  <div className="choice-title">🗄 The whole drive</div>
+                  <div className="muted">
+                    All partitions plus the space between them — for wiped
+                    partition tables or when unsure where the files were.
+                  </div>
+                </div>
+                <div className="modal-actions">
+                  <button className="ghost" onClick={close}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
             ) : (
               <div className="choice-list">
-                <div
-                  className="card choice"
-                  role="button"
-                  onClick={() => {
-                    const d = picked;
-                    setPicked(null);
-                    onOpen({ kind: "device", index: d.index }, driveLabel(d));
-                  }}
-                >
+                {part !== undefined && parts(picked).length > 1 && (
+                  <p className="muted" style={{ marginTop: 10 }}>
+                    Scanning <b>{part ? `${part}: only` : "the whole drive"}</b>{" "}
+                    <button className="linkish" onClick={() => setPart(undefined)}>
+                      change
+                    </button>
+                  </p>
+                )}
+                <div className="card choice" role="button" onClick={() => startQuick(picked)}>
                   <div className="choice-title">
                     ⚡ Quick scan{" "}
                     <span className="chip chip-accent">recommended</span>
                   </div>
                   <div className="muted">
-                    Reads only the drive's file tables — takes seconds to a few
-                    minutes, even on big drives. Finds deleted files with their
-                    names and folders.
+                    Reads only the file tables — seconds to a few minutes, even
+                    on big drives. Finds deleted files with names and folders.
+                    Needs no extra disk space.
                   </div>
                 </div>
-                <div
-                  className="card choice"
-                  role="button"
-                  onClick={() => startImaging(picked)}
-                >
+                <div className="card choice" role="button" onClick={() => startDeepScan(picked)}>
+                  <div className="choice-title">🔍 Deep scan</div>
+                  <div className="muted">
+                    Reads every byte hunting for lost photos, videos and
+                    documents by their signatures — works even after a format.
+                    No image file: only the recovered files take space. Slow
+                    (roughly a minute per GB), stoppable anytime.
+                  </div>
+                </div>
+                <div className="card choice" role="button" onClick={() => startImaging(picked)}>
                   <div className="choice-title">🛟 Deep rescue (image first)</div>
                   <div className="muted">
-                    Copies the whole drive into an image file, skipping bad
-                    sectors, then recovers from the copy. The safest choice for
-                    a failing or clicking drive — but it reads every byte, so
-                    allow roughly a minute per GB.
+                    For failing or clicking drives: safety-copies everything
+                    into an image file first, then recovers from the copy.
+                    Needs free space equal to{" "}
+                    {part
+                      ? `the size of ${part}:`
+                      : `the whole drive (${
+                          picked.size_display ?? formatSize(picked.size_bytes)
+                        })`}{" "}
+                    on another drive.
                   </div>
                 </div>
                 <div className="modal-actions">
-                  <button className="ghost" onClick={() => setPicked(null)}>
+                  <button className="ghost" onClick={close}>
                     Cancel
                   </button>
                 </div>
@@ -393,12 +507,12 @@ const UsbIcon = () => (
 /* ───────────────────────── imaging ───────────────────────── */
 
 function ImagingScreen({
-  drive,
+  target,
   out,
   onDone,
   onAbort,
 }: {
-  drive: Drive;
+  target: Target;
   out: string;
   onDone: (img: string) => void;
   onAbort: () => void;
@@ -429,7 +543,7 @@ function ImagingScreen({
     }).then((u) => unsubs.push(u));
     onImageLog((l) => setLogs((ls) => [...ls, l])).then((u) => unsubs.push(u));
 
-    imageDevice(drive.index, out)
+    imageDevice({ index: target.index, letter: target.letter }, out)
       .then((s) => {
         if (s.interrupted) {
           setLogs((ls) => [
@@ -454,7 +568,7 @@ function ImagingScreen({
   }, []);
 
   const done = prog ? prog.rescued + prog.bad : 0;
-  const total = prog?.total ?? drive.size_bytes ?? 0;
+  const total = prog?.total ?? target.size ?? 0;
   const pct = total > 0 ? (done / total) * 100 : 0;
   const eta = speed > 0 && total > done ? (total - done) / speed : null;
 
@@ -463,9 +577,8 @@ function ImagingScreen({
       <section className="hero">
         <h1>Creating a safety image…</h1>
         <p className="muted">
-          Copying {[drive.vendor, drive.model].filter(Boolean).join(" ")} into{" "}
-          <span className="mono">{out}</span>. You can stop at any time —
-          imaging resumes where it left off.
+          Copying {target.label} into <span className="mono">{out}</span>. You
+          can stop at any time — imaging resumes where it left off.
         </p>
       </section>
 
@@ -540,6 +653,192 @@ function formatEta(s: number): string {
   if (s < 90) return `${Math.ceil(s)} s`;
   if (s < 5400) return `${Math.ceil(s / 60)} min`;
   return `${(s / 3600).toFixed(1)} h`;
+}
+
+/* ───────────────────────── deep scan (carve) ───────────────────────── */
+
+function CarvingScreen({
+  source,
+  label,
+  out,
+  onBack,
+}: {
+  source: Source;
+  label: string;
+  out: string;
+  onBack: () => void;
+}) {
+  const [prog, setProg] = useState<{ pos: number; total: number } | null>(null);
+  const [found, setFound] = useState<CarveFound | null>(null);
+  const [summary, setSummary] = useState<CarveSummary | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const speedRef = useRef<{ t: number; pos: number } | null>(null);
+  const [speed, setSpeed] = useState(0);
+  const started = useRef(false);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const unsubs: (() => void)[] = [];
+    onCarveProgress((p) => {
+      setProg(p);
+      const now = Date.now();
+      const prev = speedRef.current;
+      if (prev && now - prev.t > 900) {
+        setSpeed(((p.pos - prev.pos) / (now - prev.t)) * 1000);
+        speedRef.current = { t: now, pos: p.pos };
+      } else if (!prev) {
+        speedRef.current = { t: now, pos: p.pos };
+      }
+    }).then((u) => unsubs.push(u));
+    onCarveFound(setFound).then((u) => unsubs.push(u));
+
+    carveSource(source, out)
+      .then(setSummary)
+      .catch((e) => setFailed(String(e)));
+    return () => unsubs.forEach((u) => u());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (summary) {
+    return (
+      <main className="content">
+        <section className="hero">
+          <h1>
+            {summary.interrupted ? "Deep scan stopped" : "Deep scan finished"} —{" "}
+            {summary.files} file{summary.files === 1 ? "" : "s"} recovered
+          </h1>
+          <p className="muted">
+            {formatSize(summary.bytes)} saved into{" "}
+            <span className="mono">{summary.out}</span>
+            {summary.interrupted &&
+              " — stopped early, so this is what was found up to that point."}
+          </p>
+        </section>
+        <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <span className="chip chip-good">{summary.valid} look healthy</span>
+          {summary.suspect > 0 && (
+            <span className="chip chip-warn">{summary.suspect} may be damaged</span>
+          )}
+          {summary.corrupt > 0 && (
+            <span className="chip chip-bad">{summary.corrupt} damaged</span>
+          )}
+        </p>
+        {summary.by_format.length > 0 && (
+          <table className="files" style={{ maxWidth: 480 }}>
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th style={{ textAlign: "right" }}>Files</th>
+                <th style={{ textAlign: "right" }}>Size</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summary.by_format.map((f) => (
+                <tr key={f.format}>
+                  <td className="path">
+                    {fileEmoji(`x.${f.format}`, false)}{" "}
+                    <span className="fname">{f.format}</span>
+                  </td>
+                  <td className="num">{f.count}</td>
+                  <td className="num">{formatSize(f.bytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <div className="modal-actions" style={{ marginTop: 16, justifyContent: "flex-start" }}>
+          <button className="ghost" onClick={onBack}>
+            ← Back to drives
+          </button>
+          <button className="primary" onClick={() => openFolder(summary.out)}>
+            Open folder
+          </button>
+        </div>
+        <p className="muted" style={{ marginTop: 14 }}>
+          Deep scan finds files by content, so original names and folders
+          can't be known — files are named by where they were found. Open the
+          folder and sort by type.
+        </p>
+      </main>
+    );
+  }
+
+  const pct = prog && prog.total > 0 ? (prog.pos / prog.total) * 100 : 0;
+  const eta =
+    prog && speed > 0 && prog.total > prog.pos
+      ? (prog.total - prog.pos) / speed
+      : null;
+
+  return (
+    <main className="content">
+      <section className="hero">
+        <h1>Deep scanning {label}…</h1>
+        <p className="muted">
+          Reading every byte and rescuing files the moment they're found —
+          already-found files are safe in <span className="mono">{out}</span>{" "}
+          even if you stop.
+        </p>
+      </section>
+
+      <div className="card">
+        <div className="image-stats">
+          <div className="stat">
+            <div className="stat-big">{pct.toFixed(1)}%</div>
+            <div className="muted">
+              {formatSize(prog?.pos ?? 0)} of {formatSize(prog?.total ?? 0)}
+            </div>
+          </div>
+          <div className="stat">
+            <div className="stat-big">{found?.count ?? 0}</div>
+            <div className="muted">files found</div>
+          </div>
+          <div className="stat">
+            <div className="stat-big">{formatSize(found?.bytes ?? 0)}</div>
+            <div className="muted">recovered so far</div>
+          </div>
+          <div className="stat">
+            <div className="stat-big">
+              {speed > 0 ? `${formatSize(speed)}/s` : "—"}
+            </div>
+            <div className="muted">
+              {eta !== null ? `about ${formatEta(eta)} left` : "speed"}
+            </div>
+          </div>
+        </div>
+        <div className="progress-track">
+          <div className="progress-fill" style={{ width: `${pct}%` }} />
+        </div>
+        {found && (
+          <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
+            latest: {fileEmoji(found.file, false)}{" "}
+            <span className="mono">{found.file}</span> (
+            {formatSize(found.len)})
+          </p>
+        )}
+      </div>
+
+      <div className="modal-actions" style={{ marginTop: 16 }}>
+        {failed ? (
+          <>
+            <span className="muted grow">{failed}</span>
+            <button onClick={onBack}>Back</button>
+          </>
+        ) : (
+          <button
+            disabled={cancelling}
+            onClick={() => {
+              setCancelling(true);
+              cancelCarve();
+            }}
+          >
+            {cancelling ? "Stopping…" : "Stop and keep what's found"}
+          </button>
+        )}
+      </div>
+    </main>
+  );
 }
 
 /* ───────────────────────── volumes ───────────────────────── */

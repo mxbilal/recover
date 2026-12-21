@@ -7,7 +7,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Source =
   | { kind: "image"; path: string }
-  | { kind: "device"; index: number };
+  | { kind: "device"; index: number }
+  | { kind: "volume"; letter: string };
 
 export interface Drive {
   index: number;
@@ -102,12 +103,59 @@ export interface ImageSummary {
   out: string;
 }
 
+export interface CarveFormat {
+  format: string;
+  count: number;
+  bytes: number;
+}
+
+export interface CarveSummary {
+  files: number;
+  bytes: number;
+  by_format: CarveFormat[];
+  valid: number;
+  suspect: number;
+  corrupt: number;
+  interrupted: boolean;
+  out: string;
+}
+
+export interface CarveFound {
+  file: string;
+  format: string;
+  len: number;
+  count: number;
+  bytes: number;
+}
+
 export const listDrives = () => invoke<DriveList>("list_drives");
 
-export const imageDevice = (index: number, out: string) =>
-  invoke<ImageSummary>("image_device", { index, out });
+/** Image a whole disk (index) or a single partition (letter). */
+export const imageDevice = (
+  target: { index?: number; letter?: string },
+  out: string,
+) =>
+  invoke<ImageSummary>("image_device", {
+    index: target.index ?? null,
+    letter: target.letter ?? null,
+    out,
+  });
 
 export const cancelImage = () => invoke<void>("cancel_image");
+
+export const carveSource = (source: Source, out: string) =>
+  invoke<CarveSummary>("carve_source", { source, out });
+
+export const cancelCarve = () => invoke<void>("cancel_carve");
+
+export const onCarveProgress = (
+  handler: (p: { pos: number; total: number }) => void,
+): Promise<UnlistenFn> =>
+  listen<{ pos: number; total: number }>("carve-progress", (e) => handler(e.payload));
+
+export const onCarveFound = (
+  handler: (f: CarveFound) => void,
+): Promise<UnlistenFn> => listen<CarveFound>("carve-found", (e) => handler(e.payload));
 
 export const relaunchElevated = () => invoke<void>("relaunch_elevated");
 

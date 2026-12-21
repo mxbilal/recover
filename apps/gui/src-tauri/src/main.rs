@@ -24,27 +24,96 @@ use recover_core::verify::{verify_file, Verdict};
 enum Source {
     Image { path: PathBuf },
     Device { index: u32 },
+    /// One partition opened by drive letter (\\.\D:) — lets the user scan
+    /// just D: instead of the whole physical disk C:+D: live on.
+    Volume { letter: String },
+}
+
+/// "D" or "d:" -> r"\\.\D:"; anything else is rejected before it can reach
+/// CreateFile (a path here would otherwise open arbitrary namespaces).
+fn volume_device_path(letter: &str) -> Result<(char, String), String> {
+    let c = letter.trim().trim_end_matches(':').chars().next().unwrap_or(' ');
+    if !c.is_ascii_alphabetic() || letter.trim().trim_end_matches(':').len() != 1 {
+        return Err(format!("not a drive letter: {letter:?}"));
+    }
+    let c = c.to_ascii_uppercase();
+    Ok((c, format!(r"\\.\{c}:")))
 }
 
 fn open_source(source: &Source) -> Result<Box<dyn BlockSource>, String> {
+    #[cfg(windows)]
+    fn open_raw(path: &str, what: &str) -> Result<Box<dyn BlockSource>, String> {
+        use recover_core::device::DeviceSource;
+        match DeviceSource::open(path, 1 << 20) {
+            Ok(d) => Ok(Box::new(d)),
+            Err(e) if e.raw_os_error() == Some(5) => Err(format!(
+                "Access denied opening {what}: restart the app as administrator."
+            )),
+            Err(e) => Err(format!("opening {what}: {e}")),
+        }
+    }
     match source {
         Source::Image { path } => Ok(Box::new(
             ImageFileSource::open(path, 512)
                 .map_err(|e| format!("opening image {}: {e}", path.display()))?,
         )),
         #[cfg(windows)]
-        Source::Device { index } => {
-            use recover_core::device::DeviceSource;
-            match DeviceSource::open(&format!(r"\\.\PhysicalDrive{index}"), 1 << 20) {
-                Ok(d) => Ok(Box::new(d)),
-                Err(e) if e.raw_os_error() == Some(5) => Err(format!(
-                    "Access denied opening drive #{index}: restart the app as administrator."
-                )),
-                Err(e) => Err(format!("opening PhysicalDrive{index}: {e}")),
-            }
+        Source::Device { index } => open_raw(
+            &format!(r"\\.\PhysicalDrive{index}"),
+            &format!("drive #{index}"),
+        ),
+        #[cfg(windows)]
+        Source::Volume { letter } => {
+            let (c, path) = volume_device_path(letter)?;
+            open_raw(&path, &format!("{c}:"))
         }
         #[cfg(not(windows))]
-        Source::Device { .. } => Err("live devices need Windows".into()),
+        _ => Err("live devices need Windows".into()),
+    }
+}
+
+/// The drive letter the destination path lives on, if it has one.
+fn dest_letter(path: &std::path::Path) -> Option<char> {
+    match path.components().next() {
+        Some(std::path::Component::Prefix(p)) => match p.kind() {
+            std::path::Prefix::Disk(d) | std::path::Prefix::VerbatimDisk(d) => {
+                Some((d as char).to_ascii_uppercase())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Never write recovered data onto the drive it is being recovered from.
+fn check_dest(source: &Source, dest: &std::path::Path) -> Result<(), String> {
+    match source {
+        Source::Image { .. } => Ok(()),
+        #[cfg(windows)]
+        Source::Device { index } => {
+            if let Ok(Some(disks)) = recover_core::device::disks_of_path(dest) {
+                if disks.contains(index) {
+                    return Err(format!(
+                        "Refusing: {} is on the drive being recovered from. Pick a folder on another drive.",
+                        dest.display()
+                    ));
+                }
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        Source::Volume { letter } => {
+            let (c, _) = volume_device_path(letter)?;
+            if dest_letter(dest) == Some(c) {
+                return Err(format!(
+                    "Refusing: {} is on {c}:, the volume being recovered from. Pick a folder on another drive.",
+                    dest.display()
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        _ => Ok(()),
     }
 }
 
@@ -176,17 +245,7 @@ async fn restore_files(
 ) -> Result<Vec<RestoredFile>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // Safety rule: never restore onto the drive being recovered from.
-        #[cfg(windows)]
-        if let Source::Device { index } = &source {
-            if let Ok(Some(disks)) = recover_core::device::disks_of_path(&dest) {
-                if disks.contains(index) {
-                    return Err(format!(
-                        "Refusing: {} is on the drive being recovered from. Pick a folder on another drive.",
-                        dest.display()
-                    ));
-                }
-            }
-        }
+        check_dest(&source, &dest)?;
         std::fs::create_dir_all(&dest).map_err(|e| format!("creating {}: {e}", dest.display()))?;
 
         let mut src = open_source(&source)?;
@@ -318,6 +377,171 @@ async fn preview_file(
     .map_err(|e| e.to_string())?
 }
 
+static CARVE_CANCEL: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn cancel_carve() {
+    CARVE_CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// Deep scan: signature-carve straight from the source (device, volume, or
+/// image) into `out`. No disk image is created — the source is read once,
+/// strictly read-only, and only recovered files are written. This is the
+/// space-friendly path for big drives.
+#[tauri::command]
+async fn carve_source(
+    app: AppHandle,
+    source: Source,
+    out: PathBuf,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use recover_core::carve::{carve, CarveOptions, CarvedFile};
+
+        // Safety rule: recovered files never land on the drive being read.
+        check_dest(&source, &out)?;
+        std::fs::create_dir_all(&out).map_err(|e| format!("creating {}: {e}", out.display()))?;
+
+        let mut src = open_source(&source)?;
+
+        fn carved_name(src: &mut dyn BlockSource, f: &CarvedFile) -> std::io::Result<String> {
+            let mut ext = f.ext;
+            if f.format == "zip" {
+                let n = f.len.min(64 << 10) as usize;
+                let mut head = vec![0u8; n];
+                src.read_at(f.offset, &mut head)?;
+                let has = |pat: &[u8]| head.windows(pat.len()).any(|w| w == pat);
+                if has(b"word/") {
+                    ext = "docx";
+                } else if has(b"xl/") {
+                    ext = "xlsx";
+                } else if has(b"ppt/") {
+                    ext = "pptx";
+                }
+            }
+            Ok(format!("{:010x}.{ext}", f.offset))
+        }
+
+        fn copy_range(
+            src: &mut dyn BlockSource,
+            offset: u64,
+            len: u64,
+            out: &mut dyn std::io::Write,
+        ) -> std::io::Result<()> {
+            let mut buf = vec![0u8; 1 << 20];
+            let mut done = 0u64;
+            while done < len {
+                let n = ((len - done).min(buf.len() as u64)) as usize;
+                src.read_at(offset + done, &mut buf[..n])?;
+                out.write_all(&buf[..n])?;
+                done += n as u64;
+            }
+            Ok(())
+        }
+
+        #[derive(Serialize)]
+        struct ManifestEntry {
+            file: String,
+            offset: u64,
+            len: u64,
+            format: &'static str,
+            exact_length: bool,
+            verdict: Option<Verdict>,
+        }
+
+        CARVE_CANCEL.store(false, Ordering::Relaxed);
+        let mut manifest: Vec<ManifestEntry> = Vec::new();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut found_bytes = 0u64;
+        let out_dir = out.clone();
+        let app2 = app.clone();
+
+        carve(
+            src.as_mut(),
+            &CarveOptions::default(),
+            &CARVE_CANCEL,
+            &mut |done, total| {
+                if last_emit.elapsed() >= Duration::from_millis(200) {
+                    last_emit = Instant::now();
+                    let _ = app.emit(
+                        "carve-progress",
+                        serde_json::json!({ "pos": done, "total": total }),
+                    );
+                }
+            },
+            &mut |src, f| {
+                let name = carved_name(src, f)?;
+                let dest = out_dir.join(&name);
+                let mut w = File::create(&dest)?;
+                copy_range(src, f.offset, f.len, &mut w)?;
+                w.flush()?;
+                drop(w);
+                let verdict = verify_file(&dest).ok().map(|v| v.verdict);
+                found_bytes += f.len;
+                let _ = app2.emit(
+                    "carve-found",
+                    serde_json::json!({
+                        "file": name,
+                        "format": f.format,
+                        "len": f.len,
+                        "count": manifest.len() + 1,
+                        "bytes": found_bytes,
+                    }),
+                );
+                manifest.push(ManifestEntry {
+                    file: name,
+                    offset: f.offset,
+                    len: f.len,
+                    format: f.format,
+                    exact_length: f.exact,
+                    verdict,
+                });
+                Ok(())
+            },
+        )
+        .map_err(|e| format!("deep scan: {e}"))?;
+
+        let _ = std::fs::write(
+            out.join("carve-manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+        );
+
+        // Summary by format, biggest count first.
+        let mut by_format: Vec<(String, u64, u64)> = Vec::new();
+        let (mut valid, mut suspect, mut corrupt) = (0u64, 0u64, 0u64);
+        for e in &manifest {
+            match by_format.iter_mut().find(|(f, _, _)| f == e.format) {
+                Some((_, c, b)) => {
+                    *c += 1;
+                    *b += e.len;
+                }
+                None => by_format.push((e.format.to_string(), 1, e.len)),
+            }
+            match e.verdict {
+                Some(Verdict::Valid) => valid += 1,
+                Some(Verdict::Corrupt) => corrupt += 1,
+                _ => suspect += 1,
+            }
+        }
+        by_format.sort_by(|a, b| b.1.cmp(&a.1));
+
+        Ok(serde_json::json!({
+            "files": manifest.len(),
+            "bytes": found_bytes,
+            "by_format": by_format
+                .iter()
+                .map(|(f, c, b)| serde_json::json!({ "format": f, "count": c, "bytes": b }))
+                .collect::<Vec<_>>(),
+            "valid": valid,
+            "suspect": suspect,
+            "corrupt": corrupt,
+            "interrupted": CARVE_CANCEL.load(Ordering::Relaxed),
+            "out": out,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 static IMAGE_CANCEL: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
@@ -331,12 +555,13 @@ fn cancel_image() {
 #[tauri::command]
 async fn image_device(
     app: AppHandle,
-    index: u32,
+    index: Option<u32>,
+    letter: Option<String>,
     out: PathBuf,
 ) -> Result<serde_json::Value, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, index, out);
+        let _ = (app, index, letter, out);
         return Err("imaging needs Windows".into());
     }
     #[cfg(windows)]
@@ -346,39 +571,50 @@ async fn image_device(
             ImageOptions, RescueMap, Status,
         };
 
+        // Whole disk by index, or one partition by letter.
+        let (dev_path, what, src_for_guard) = match (&index, &letter) {
+            (Some(i), None) => (
+                format!(r"\\.\PhysicalDrive{i}"),
+                format!("drive #{i}"),
+                Source::Device { index: *i },
+            ),
+            (None, Some(l)) => {
+                let (c, path) = volume_device_path(l)?;
+                (path, format!("{c}:"), Source::Volume { letter: c.to_string() })
+            }
+            _ => return Err("pass exactly one of index / letter".into()),
+        };
+
         let map_file = PathBuf::from(format!("{}.map", out.display()));
         // Safety rule: the image must never land on the drive being imaged.
         for target in [&out, &map_file] {
-            match disks_of_path(target) {
-                Ok(Some(disks)) if disks.contains(&index) => {
+            check_dest(&src_for_guard, target)?;
+            if let Source::Device { index } = &src_for_guard {
+                if let Err(e) = disks_of_path(target) {
                     return Err(format!(
-                        "{} is on the drive being imaged — choose a destination on another drive.",
-                        target.display()
+                        "cannot verify the destination is off drive #{index} ({e}); refusing"
                     ));
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    return Err(format!(
-                        "cannot verify the destination is off the source drive ({e}); refusing"
-                    ))
                 }
             }
         }
 
         let chunk = 1usize << 20;
-        let mut source =
-            match DeviceSource::open(&format!(r"\\.\PhysicalDrive{index}"), chunk) {
-                Ok(s) => s,
-                Err(e) if e.raw_os_error() == Some(5) => {
-                    return Err(
-                        "Access denied: restart the app as administrator to read drives.".into(),
-                    )
-                }
-                Err(e) => return Err(format!("opening drive #{index}: {e}")),
-            };
+        let mut source = match DeviceSource::open(&dev_path, chunk) {
+            Ok(s) => s,
+            Err(e) if e.raw_os_error() == Some(5) => {
+                return Err(
+                    "Access denied: restart the app as administrator to read drives.".into(),
+                )
+            }
+            Err(e) => return Err(format!("opening {what}: {e}")),
+        };
         let total = BlockSource::size_bytes(&source);
 
-        let mounted = volumes_on_disk(index);
+        let mounted = match &src_for_guard {
+            Source::Device { index } => volumes_on_disk(*index),
+            Source::Volume { letter } => vec![format!("{letter}:")],
+            _ => Vec::new(),
+        };
         if !mounted.is_empty() {
             let _ = app.emit(
                 "image-log",
@@ -550,6 +786,8 @@ fn main() {
             list_recoverable,
             restore_files,
             preview_file,
+            carve_source,
+            cancel_carve,
             image_device,
             cancel_image,
             relaunch_elevated,

@@ -41,13 +41,19 @@ function Logo({ size = 22 }: { size?: number }) {
   );
 }
 
-const FS_SUPPORTED = ["Ntfs", "Fat32", "ExFat"];
+const FS_SUPPORTED = ["ntfs", "fat32", "exfat"];
 
 type Screen =
   | { name: "sources" }
   | { name: "imaging"; drive: Drive; out: string }
   | { name: "volumes"; source: Source; label: string; report: ScanReport }
-  | { name: "files"; source: Source; label: string; volume: number | null };
+  | {
+      name: "files";
+      source: Source;
+      label: string;
+      volume: number | null;
+      prev?: Screen;
+    };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: "sources" });
@@ -75,6 +81,11 @@ export default function App() {
   const stepNo =
     screen.name === "sources" ? 1 : screen.name === "files" ? 3 : 2;
 
+  const goBack = () => {
+    if (screen.name === "files" && screen.prev) setScreen(screen.prev);
+    else setScreen({ name: "sources" });
+  };
+
   return (
     <div className="app">
       <header className="topbar">
@@ -88,6 +99,11 @@ export default function App() {
           </span>
           Recover
         </div>
+        {screen.name !== "sources" && screen.name !== "imaging" && (
+          <button className="ghost" onClick={goBack}>
+            ← Back
+          </button>
+        )}
         <nav className="steps">
           {["Choose drive", "Scan", "Recover"].map((label, i) => (
             <span key={label} style={{ display: "contents" }}>
@@ -140,6 +156,7 @@ export default function App() {
               source: screen.source,
               label: screen.label,
               volume: v,
+              prev: screen,
             })
           }
         />
@@ -535,8 +552,8 @@ function VolumesScreen({
       <section className="hero">
         <h1>Pick a volume</h1>
         <p className="muted">
-          {formatSize(report.source_size)} source · {report.table} partition
-          table
+          {formatSize(report.source_size)} source ·{" "}
+          {String(report.table).toUpperCase()} partition table
         </p>
       </section>
       {report.warnings.map((w, i) => (
